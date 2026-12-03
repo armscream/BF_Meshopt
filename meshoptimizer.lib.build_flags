@@ -1,0 +1,1 @@
+/c /EHsc /O2 /Ob2 /std:c++17 /MD /D NDEBUG
