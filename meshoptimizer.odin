@@ -24,6 +24,9 @@
 // renderer choose its own compression / GPU-friendly layout. We only
 // use meshopt for analysis + reordering + LOD generation.
 //
+// Decoders (meshopt_decode*) ARE wrapped: the glTF importer needs them
+// to read KHR_meshopt_compression buffer views.
+//
 // Meshlet builders (meshopt_buildMeshlets*) and remesher are also out
 // of scope for v1; the .bmesh format is a classic vertex/index/anim
 // container.
@@ -231,8 +234,9 @@ foreign meshoptlib {
 		result_error: [^]f32,
 	) -> c.size_t ---
 
-	// Faster, less accurate simplifier. Same signature minus
-	// `options`. result_error is optional.
+	// Faster, less accurate simplifier. It clusters vertices and always reduces,
+	// which makes it the fallback for seam-heavy geometry the topology-aware
+	// simplifier cannot touch. `vertex_lock` is optional (may be nil).
 	simplifySloppy :: proc(
 		destination: [^]u32,
 		indices:     [^]u32,
@@ -240,6 +244,7 @@ foreign meshoptlib {
 		vertex_positions: [^]f32,
 		vertex_count: c.size_t,
 		vertex_positions_stride: c.size_t,
+		vertex_lock: [^]u8,
 		target_index_count: c.size_t,
 		target_error: f32,
 		result_error: [^]f32,
@@ -325,6 +330,19 @@ Meshlet :: struct {
 	triangle_count:  u32,
 }
 
+// Bounds mirrors `struct meshopt_Bounds`: a bounding sphere plus the normal
+// cone the task shader's backface test uses.
+Bounds :: struct {
+	center:       [3]f32,
+	radius:       f32,
+	cone_apex:    [3]f32,
+	cone_axis:    [3]f32,
+	cone_cutoff:  f32,
+	// 8-bit SNORM mirror of axis / cutoff (not used by the runtime).
+	axis_s8:      [3]i8,
+	cutoff_s8:    i8,
+}
+
 @(default_calling_convention = "c", link_prefix = "meshopt_")
 foreign meshoptlib {
 	// Splits the mesh into clusters of at most `max_vertices` vertices
@@ -366,6 +384,18 @@ foreign meshoptlib {
 		triangle_count: c.size_t,
 		level: c.int,
 	) ---
+
+	// Computes the bounding sphere and normal cone for one meshlet.
+	// `meshlet_vertices` holds mesh-global vertex indices and
+	// `meshlet_triangles` holds u8 indices into that array.
+	computeMeshletBounds :: proc(
+		meshlet_vertices: [^]u32,
+		meshlet_triangles: [^]u8,
+		triangle_count: c.size_t,
+		vertex_positions: [^]f32,
+		vertex_count: c.size_t,
+		vertex_positions_stride: c.size_t,
+	) -> Bounds ---
 }
 
 // ============================================================================
@@ -435,6 +465,45 @@ foreign meshoptlib {
 		vertex_count: c.size_t,
 		vertex_positions_stride: c.size_t,
 	) -> Overdraw_Statistics ---
+}
+
+// ============================================================================
+// Decoding (KHR_meshopt_compression)
+// ============================================================================
+
+// decodeVertexBuffer decodes a meshopt-compressed vertex buffer. Returns
+// 0 on success (the C API returns a negative error code otherwise).
+@(default_calling_convention = "c", link_prefix = "meshopt_")
+foreign meshoptlib {
+	decodeVertexBuffer :: proc(
+		destination: rawptr,
+		vertex_count: c.size_t,
+		vertex_size:  c.size_t,
+		buffer:       [^]u8,
+		buffer_size:  c.size_t,
+	) -> c.int ---
+
+	decodeIndexBuffer :: proc(
+		destination: rawptr,
+		index_count: c.size_t,
+		index_size:  c.size_t,
+		buffer:      [^]u8,
+		buffer_size: c.size_t,
+	) -> c.int ---
+
+	decodeIndexSequence :: proc(
+		destination: rawptr,
+		index_count: c.size_t,
+		index_size:  c.size_t,
+		buffer:      [^]u8,
+		buffer_size: c.size_t,
+	) -> c.int ---
+
+	// In-place vertex filters for the KHR_meshopt_compression filters.
+	decodeFilterOct  :: proc(buffer: rawptr, count: c.size_t, stride: c.size_t) ---
+	decodeFilterQuat :: proc(buffer: rawptr, count: c.size_t, stride: c.size_t) ---
+	decodeFilterExp  :: proc(buffer: rawptr, count: c.size_t, stride: c.size_t) ---
+	decodeFilterColor :: proc(buffer: rawptr, count: c.size_t, stride: c.size_t) ---
 }
 
 // ============================================================================
